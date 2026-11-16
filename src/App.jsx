@@ -44,6 +44,9 @@ import {
 // --- GOOGLE APPS SCRIPT API URL ---
 const API_URL = "https://script.google.com/macros/s/AKfycbxUVVKzosNHXY_xdrQV_LUbq2yV1SuVWPL9_9b7CuGCS9LvNyktoJOiS9i9BDokHe0/exec";
 
+// --- GOOGLE OAUTH CLIENT ID ---
+const GOOGLE_CLIENT_ID = "254319191439-9aqora02jc5gqq6unavqtg80s5atvqv4.apps.googleusercontent.com";
+
 // --- INITIAL FALLBACK DATA ---
 const FALLBACK_EQUIPMENT = [
   { id: 'eq-1', name: 'Thermal Cycler / PCR (Bio-Rad T100)', category: 'Molecular Biology', code: '6008-0720-1000-001', location: 'ห้องปฏิบัติการ MS302', ratePerHour: 300, status: 'Available', image: '/eq-1.jpg', description: 'เครื่องเพิ่มปริมาณสารพันธุกรรม (S/N: 621-BR-26902)', specifications: 'Bio-Rad T100, S/N: 621-BR-26902', totalHoursUsed: 45, maintenanceThresholdHours: 200 },
@@ -568,6 +571,142 @@ const handleSaveAdjustCredit = async (e) => {
     }
   };
 
+  // =========================================================================
+  // 👇 วางแทรกโค้ด GOOGLE OAUTH 2.0 ตรงนี้ (เหนือบรรทัด return ()
+  // =========================================================================
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [pendingGoogleProfile, setPendingGoogleProfile] = useState(null);
+
+  // 1. รับค่า Token เมื่อผู้ใช้เลือกบัญชี Google สำเร็จ
+  const handleGoogleCallback = async (response) => {
+    setAuthLoading(true);
+    setAuthError('');
+    try {
+      const res = await fetch(API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        body: JSON.stringify({
+          action: 'googleLogin',
+          idToken: response.credential
+        })
+      });
+      const result = await res.json();
+
+      if (result.status === 'success') {
+        if (result.user.status === 'Suspended' || result.user.isBanned) {
+          setAuthError('บัญชีของคุณถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ');
+          showToast('บัญชีของคุณถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ', 'error');
+          return;
+        }
+        setCurrentUser(result.user);
+        showToast(`เข้าสู่ระบบสำเร็จ ยินดีต้อนรับคุณ ${result.user.displayName}`, 'success');
+      } else if (result.status === 'new_user') {
+        // เข้าใช้งานครั้งแรก -> นำชื่อและอีเมลจาก Google ใส่ใน registerForm เดิมให้อัตโนมัติ
+        setPendingGoogleProfile(result.profile);
+        setRegisterForm((prev) => ({
+          ...prev,
+          displayName: result.profile.displayName || '',
+          email: result.profile.email || ''
+        }));
+        showToast('ยืนยันอีเมล ม.บูรพา สำเร็จ กรุณากรอกข้อมูลเพิ่มเติมสำหรับใช้งานครั้งแรก', 'info');
+      } else {
+        setAuthError(result.message || 'ไม่สามารถเข้าสู่ระบบได้');
+        showToast(result.message || 'ไม่สามารถเข้าสู่ระบบได้', 'error');
+      }
+    } catch (err) {
+      setAuthError('เกิดข้อผิดพลาดในการเชื่อมต่อเซิร์ฟเวอร์ กรุณาลองใหม่อีกครั้ง');
+      showToast(`เกิดข้อผิดพลาดในการเชื่อมต่อ: ${err.message}`, 'error');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  // 2. เรนเดอร์ปุ่ม Sign in with Google อัตโนมัติเมื่ออยู่หน้า Login
+  useEffect(() => {
+    if (currentUser || pendingGoogleProfile) return;
+
+    const renderGoogleButton = () => {
+      const btnContainer = document.getElementById('google-signin-btn');
+      if (window.google && btnContainer) {
+        window.google.accounts.id.initialize({
+          client_id: GOOGLE_CLIENT_ID,
+          callback: handleGoogleCallback
+        });
+        btnContainer.innerHTML = '';
+        window.google.accounts.id.renderButton(btnContainer, {
+          theme: 'outline',
+          size: 'large',
+          width: 300,
+          text: 'signin_with',
+          shape: 'rectangular'
+        });
+        return true;
+      }
+      return false;
+    };
+
+    if (!renderGoogleButton()) {
+      const interval = setInterval(() => {
+        if (renderGoogleButton()) clearInterval(interval);
+      }, 200);
+      return () => clearInterval(interval);
+    }
+  }, [currentUser, pendingGoogleProfile]);
+
+  // 3. บันทึกข้อมูลผู้ใช้งานครั้งแรก (หลังยืนยัน Google สำเร็จ)
+  const handleCompleteFirstLogin = async (e) => {
+    e.preventDefault();
+    setAuthLoading(true);
+    setAuthError('');
+
+    const finalDepartment = registerForm.department === 'หน่วยงานภายนอกคณะ'
+      ? `หน่วยงานภายนอก: ${registerForm.customDepartment || 'ไม่ระบุ'}`
+      : registerForm.department;
+
+    const initialCredit = registerForm.userType === 'บุคลากร' ? 100000 : 50000;
+
+    const newUser = {
+      uid: pendingGoogleProfile.uid,
+      displayName: pendingGoogleProfile.displayName,
+      email: pendingGoogleProfile.email,
+      phone: registerForm.phone,
+      studentId: registerForm.studentId,
+      userType: registerForm.userType,
+      department: finalDepartment,
+      affiliationType: registerForm.department === 'หน่วยงานภายนอกคณะ' ? 'ภายนอกคณะสหเวชศาสตร์' : 'ภายในคณะสหเวชศาสตร์',
+      role: 'User',
+      isBanned: false,
+      photoURL: pendingGoogleProfile.photoURL || `https://ui-avatars.com/api/?name=${encodeURIComponent(pendingGoogleProfile.displayName)}&background=0284c7&color=fff`,
+      creditLimit: initialCredit
+    };
+
+    try {
+      const res = await fetch(API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        body: JSON.stringify({ action: 'saveUser', data: newUser })
+      });
+      const json = await res.json();
+
+      if (json.status === 'success') {
+        setUsersList((prev) => [...prev, newUser]);
+        setCurrentUser(newUser);
+        setPendingGoogleProfile(null);
+        showToast(`ลงทะเบียนเป็น [${newUser.userType}] สำเร็จ! ยินดีต้อนรับคุณ ${newUser.displayName}`, 'success');
+      } else {
+        setAuthError(json.message || 'บันทึกข้อมูลไม่สำเร็จ');
+        showToast(`เกิดข้อผิดพลาดจาก Sheets: ${json.message}`, 'error');
+      }
+    } catch (err) {
+      setAuthError('เกิดข้อผิดพลาดในการเชื่อมต่อ');
+      showToast(`เกิดข้อผิดพลาดในการเชื่อมต่อ: ${err.message}`, 'error');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+  // =========================================================================
+
   return (
     <div className="min-h-screen bg-slate-50 font-sans text-slate-800 flex flex-col">
       
@@ -647,31 +786,51 @@ const handleSaveAdjustCredit = async (e) => {
         {!currentUser ? (
           <div className="max-w-md mx-auto bg-white p-8 rounded-3xl shadow-xl border border-slate-200 space-y-6">
             <div className="text-center">
-              {/* 📍 เปลี่ยนจากไอคอน Microscope เป็นตราสัญลักษณ์ Logo.png */}
               <img 
                 src="/Logo.png" 
                 alt="ตราสัญลักษณ์คณะสหเวชศาสตร์" 
                 className="w-32 h-32 object-contain mx-auto mb-3" 
               />
-              <h2 className="text-xl font-bold text-slate-900">{authMode === 'login' ? 'เข้าสู่ระบบใช้งานจริง' : 'ลงทะเบียนใช้งานครั้งแรก'}</h2>
+              <h2 className="text-xl font-bold text-slate-900">
+                {!pendingGoogleProfile ? 'เข้าสู่ระบบใช้งานจริง' : 'ลงทะเบียนใช้งานครั้งแรก'}
+              </h2>
               <p className="text-xs text-slate-500 mt-1">คณะสหเวชศาสตร์ มหาวิทยาลัยบูรพา</p>
             </div>
-            <div className="flex bg-slate-100 p-1 rounded-xl text-xs font-bold">
-              <button onClick={() => setAuthMode('login')} className={`flex-1 py-2 rounded-lg ${authMode === 'login' ? 'bg-white shadow text-slate-900' : 'text-slate-500'}`}>เข้าสู่ระบบ</button>
-              <button onClick={() => setAuthMode('register')} className={`flex-1 py-2 rounded-lg ${authMode === 'register' ? 'bg-white shadow text-slate-900' : 'text-slate-500'}`}>ลงทะเบียนใหม่</button>
-            </div>
 
-            {authMode === 'login' ? (
-              <form onSubmit={handleLoginSubmit} className="space-y-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">อีเมล ม.บูรพา (@buu.ac.th หรือ @go.buu.ac.th) *</label>
-                  <input type="email" required placeholder="username@go.buu.ac.th" value={loginEmail} onChange={(e) => setLoginEmail(e.target.value)} className="w-full p-3.5 bg-slate-50 border rounded-xl text-xs font-semibold" />
+            {authError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs font-bold flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{authError}</span>
+              </div>
+            )}
+
+            {!pendingGoogleProfile ? (
+              <div className="space-y-4">
+                <div className="p-3.5 bg-indigo-50/70 border border-indigo-100 rounded-2xl text-center space-y-1">
+                  <p className="text-xs font-bold text-indigo-950">ยืนยันตัวตนผ่านบัญชี Google ของมหาวิทยาลัย</p>
+                  <p className="text-[11px] text-slate-600">
+                    รองรับเฉพาะอีเมล <span className="font-bold text-indigo-900">@buu.ac.th</span> หรือ <span className="font-bold text-indigo-900">@go.buu.ac.th</span> เท่านั้น
+                  </p>
                 </div>
-                <button type="submit" className="w-full py-3.5 bg-slate-900 text-white font-bold rounded-xl text-xs">เข้าสู่ระบบ</button>
-              </form>
+
+                {authLoading ? (
+                  <div className="py-4 text-center text-xs font-bold text-indigo-900">
+                    ⏳ กำลังตรวจสอบสิทธิ์กับ Google...
+                  </div>
+                ) : (
+                  <div className="flex justify-center py-2">
+                    <div id="google-signin-btn"></div>
+                  </div>
+                )}
+              </div>
             ) : (
-              /* ฟอร์มลงทะเบียนพร้อมรายการภาควิชา/สาขาวิชาทั้ง 9 ตัวเลือก */
-              <form onSubmit={handleRegisterSubmit} className="space-y-3">
+              /* ฟอร์มลงทะเบียนครั้งแรกพร้อมรายการภาควิชา/สาขาวิชาทั้ง 9 ตัวเลือก */
+              <form onSubmit={handleCompleteFirstLogin} className="space-y-3">
+                <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800">
+                  ✅ ยืนยันบัญชีสำเร็จ: <strong>{pendingGoogleProfile.email}</strong><br />
+                  <span className="text-[11px]">กรุณากรอกข้อมูลเพิ่มเติมสำหรับการเข้าใช้งานครั้งแรก</span>
+                </div>
+
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">ประเภทผู้ใช้งาน *</label>
                   <div className="grid grid-cols-2 gap-2">
@@ -702,7 +861,14 @@ const handleSaveAdjustCredit = async (e) => {
 
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">ชื่อ-นามสกุล *</label>
-                  <input type="text" required placeholder="นายสมชาย ใจดี" value={registerForm.displayName} onChange={(e) => setRegisterForm({...registerForm, displayName: e.target.value})} className="w-full p-3 bg-slate-50 border rounded-xl text-xs" />
+                  <input
+                    type="text"
+                    required
+                    placeholder="นายสมชาย ใจดี"
+                    value={registerForm.displayName}
+                    onChange={(e) => setRegisterForm({ ...registerForm, displayName: e.target.value })}
+                    className="w-full p-3 bg-slate-50 border rounded-xl text-xs"
+                  />
                 </div>
 
                 <div className="grid grid-cols-2 gap-2">
@@ -715,13 +881,20 @@ const handleSaveAdjustCredit = async (e) => {
                       required
                       placeholder={registerForm.userType === 'นิสิต' ? '6503XXXX' : 'EMP-XXXX'}
                       value={registerForm.studentId}
-                      onChange={(e) => setRegisterForm({...registerForm, studentId: e.target.value})}
+                      onChange={(e) => setRegisterForm({ ...registerForm, studentId: e.target.value })}
                       className="w-full p-3 bg-slate-50 border rounded-xl text-xs"
                     />
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">เบอร์โทรศัพท์ *</label>
-                    <input type="tel" required placeholder="08X-XXX-XXXX" value={registerForm.phone} onChange={(e) => setRegisterForm({...registerForm, phone: e.target.value})} className="w-full p-3 bg-slate-50 border rounded-xl text-xs" />
+                    <input
+                      type="tel"
+                      required
+                      placeholder="08X-XXX-XXXX"
+                      value={registerForm.phone}
+                      onChange={(e) => setRegisterForm({ ...registerForm, phone: e.target.value })}
+                      className="w-full p-3 bg-slate-50 border rounded-xl text-xs"
+                    />
                   </div>
                 </div>
 
@@ -759,13 +932,31 @@ const handleSaveAdjustCredit = async (e) => {
                 )}
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">อีเมล ม.บูรพา (@buu.ac.th หรือ @go.buu.ac.th) *</label>
-                  <input type="email" required placeholder="name@go.buu.ac.th" value={registerForm.email} onChange={(e) => setRegisterForm({...registerForm, email: e.target.value})} className="w-full p-3 bg-slate-50 border rounded-xl text-xs" />
+                  <label className="block text-xs font-bold text-slate-700 mb-1">อีเมล ม.บูรพา (ยืนยันจาก Google แล้ว)</label>
+                  <input
+                    type="email"
+                    disabled
+                    value={registerForm.email}
+                    className="w-full p-3 bg-slate-100 text-slate-500 border rounded-xl text-xs font-semibold cursor-not-allowed"
+                  />
                 </div>
 
-                <button type="submit" className="w-full py-3.5 bg-amber-400 hover:bg-amber-500 font-bold rounded-xl text-xs shadow-md mt-2 transition-all text-slate-950">
-                  ยืนยันการลงทะเบียน (ซิงค์ Google Sheets)
-                </button>
+                <div className="flex gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => { setPendingGoogleProfile(null); setAuthError(''); }}
+                    className="w-1/3 py-3.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs transition-all"
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={authLoading}
+                    className="w-2/3 py-3.5 bg-amber-400 hover:bg-amber-500 font-bold rounded-xl text-xs shadow-md transition-all text-slate-950 disabled:opacity-50"
+                  >
+                    {authLoading ? '⏳ กำลังบันทึก...' : 'ยืนยันการลงทะเบียน'}
+                  </button>
+                </div>
               </form>
             )}
           </div>
