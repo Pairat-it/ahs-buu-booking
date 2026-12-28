@@ -223,6 +223,20 @@ export default function App() {
     return Math.max(0, (Number(currentUser.creditLimit) || 50000) - usedCost);
   }, [currentUser, bookings]);
 
+  // 👇 วางแทรกตรงนี้ได้เลยครับ
+  const getUserCreditSummary = (user) => {
+    const limit = Number(String(user.creditLimit || 0).replace(/,/g, '')) || 0;
+    const used = bookings
+      .filter((b) => b.userId === user.uid && b.status !== 'Cancelled')
+      .reduce((sum, b) => sum + (Number(String(b.totalCost || 0).replace(/,/g, '')) || 0), 0);
+
+    return {
+      limit,
+      used,
+      remaining: limit - used,
+    };
+  };
+
   const studentCount = useMemo(() => usersList.filter(u => u.userType === 'นิสิต').length, [usersList]);
   const staffCount = useMemo(() => usersList.filter(u => u.userType === 'บุคลากร' || u.userType === 'อาจารย์').length, [usersList]);
 
@@ -1378,58 +1392,72 @@ const handleSaveAdjustCredit = async (e) => {
                   </div>
                 </div>
 
-                <div className="bg-white rounded-3xl shadow-sm border overflow-hidden">
+                {/* 📍 เพิ่ม overflow-x-auto ให้เลื่อนตารางซ้าย-ขวาได้บนหน้าจอเล็ก */}
+                <div className="bg-white rounded-3xl shadow-sm border overflow-x-auto">
                   <table className="w-full text-left text-xs text-slate-600">
-                    <thead className="bg-slate-50 border-b font-bold uppercase"><tr><th className="px-6 py-4">ผู้ใช้งาน</th><th className="px-6 py-4">ประเภท / สังกัด</th><th className="px-6 py-4">อีเมล / เบอร์โทร</th><th className="px-6 py-4 text-right">วงเงินเครดิต</th><th className="px-6 py-4 text-center">จัดการ</th></tr></thead>
+                    <thead className="bg-slate-50 border-b font-bold uppercase">
+                      <tr>
+                        <th className="px-6 py-4">ผู้ใช้งาน</th>
+                        <th className="px-6 py-4">ประเภท / สังกัด</th>
+                        <th className="px-6 py-4">อีเมล / เบอร์โทร</th>
+                        <th className="px-6 py-4 text-right">วงเงินอนุมัติ</th>
+                        <th className="px-6 py-4 text-right">ใช้ไปแล้ว</th>
+                        <th className="px-6 py-4 text-right">วงเงินคงเหลือ</th>
+                        <th className="px-6 py-4 text-center">จัดการ</th>
+                      </tr>
+                    </thead>
                     <tbody className="divide-y divide-slate-200">
-                      {usersList.map((u) => (
-                        <tr key={u.uid} className="hover:bg-slate-50">
-                          <td className="px-6 py-4 font-bold text-slate-900">
-                            <div className="flex items-center gap-2">
-                              <span>{u.displayName}</span>
-                              {/* 📍 ป้ายแสดงสถานะการใช้งาน */}
-                              {u.status === 'Suspended' ? (
-                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-rose-100 text-rose-700 border border-rose-200 whitespace-nowrap">
-                                  🚫 ถูกระงับ
-                                </span>
-                              ) : (
-                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-700 border border-emerald-200 whitespace-nowrap">
-                                  ✓ ปกติ
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[10px] text-slate-400 font-normal">{u.studentId}</div>
-                          </td>
-                          <td className="px-6 py-4">
-                            <span className={`px-2 py-0.5 rounded text-[11px] font-bold ${u.userType === 'บุคลากร' || u.userType === 'อาจารย์' ? 'bg-amber-100 text-amber-800' : 'bg-indigo-100 text-indigo-800'}`}>
-                              {u.userType || 'นิสิต'}
-                            </span>
-                            <div className="text-[10px] text-slate-500 mt-0.5">{u.department || 'สหเวชศาสตร์'}</div>
-                          </td>
-                          <td className="px-6 py-4">{u.email}<div className="text-[10px] text-slate-400">{u.phone}</div></td>
-                          <td className="px-6 py-4 text-right font-bold text-emerald-700">{formatCurrency(u.creditLimit)}</td>
-                          <td className="px-6 py-4 text-center">
-                            <div className="flex items-center justify-center gap-2">
-                              {/* ปุ่มปรับวงเงิน */}
-                              <button onClick={() => { setCreditAdjustUser(u); setNewCreditAmount(u.creditLimit); setShowAdjustCreditModal(true); }} className="bg-amber-400 hover:bg-amber-500 text-slate-950 font-bold px-3 py-1.5 rounded-xl text-xs shadow">
-                                ปรับวงเงิน
-                              </button>
-
-                              {/* 📍 ปุ่มระงับ / ปลดระงับการใช้งาน */}
-                              <button
-                                onClick={() => handleToggleUserStatus(u.uid, u.status)}
-                                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
-                                  u.status === 'Suspended'
-                                    ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-600 hover:text-white border-emerald-200'
-                                    : 'bg-rose-50 text-rose-600 hover:bg-rose-600 hover:text-white border-rose-200'
-                                }`}
-                              >
-                                {u.status === 'Suspended' ? 'ปลดระงับ' : 'ระงับการใช้งาน'}
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
+                      {usersList.map((u) => {
+                        const { limit, used, remaining } = getUserCreditSummary(u);
+                        return (
+                          <tr key={u.uid} className="hover:bg-slate-50">
+                            <td className="px-6 py-4 font-bold text-slate-900">
+                              <div className="flex items-center gap-2">
+                                <span>{u.displayName}</span>
+                                {u.status === 'Suspended' ? (
+                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-rose-100 text-rose-700 border border-rose-200 whitespace-nowrap">
+                                    🚫 ถูกระงับ
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-700 border border-emerald-200 whitespace-nowrap">
+                                    ✓ ปกติ
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10px] text-slate-400 font-normal">{u.studentId}</div>
+                            </td>
+                            <td className="px-6 py-4">
+                              <span className={`px-2 py-0.5 rounded text-[11px] font-bold ${u.userType === 'บุคลากร' || u.userType === 'อาจารย์' ? 'bg-amber-100 text-amber-800' : 'bg-indigo-100 text-indigo-800'}`}>
+                                {u.userType || 'นิสิต'}
+                              </span>
+                              <div className="text-[10px] text-slate-500 mt-0.5">{u.department || 'สหเวชศาสตร์'}</div>
+                            </td>
+                            <td className="px-6 py-4">{u.email}<div className="text-[10px] text-slate-400">{u.phone}</div></td>
+                            <td className="px-6 py-4 text-right font-semibold text-slate-700 whitespace-nowrap">{formatCurrency(limit)}</td>
+                            <td className="px-6 py-4 text-right font-semibold text-rose-600 whitespace-nowrap">{formatCurrency(used)}</td>
+                            <td className={`px-6 py-4 text-right font-bold whitespace-nowrap ${remaining < 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
+                              {formatCurrency(remaining)}
+                            </td>
+                            <td className="px-6 py-4 text-center whitespace-nowrap">
+                              <div className="flex items-center justify-center gap-2">
+                                <button onClick={() => { setCreditAdjustUser(u); setNewCreditAmount(u.creditLimit); setShowAdjustCreditModal(true); }} className="bg-amber-400 hover:bg-amber-500 text-slate-950 font-bold px-3 py-1.5 rounded-xl text-xs shadow">
+                                  ปรับวงเงิน
+                                </button>
+                                <button
+                                  onClick={() => handleToggleUserStatus(u.uid, u.status)}
+                                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
+                                    u.status === 'Suspended'
+                                      ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-600 hover:text-white border-emerald-200'
+                                      : 'bg-rose-50 text-rose-600 hover:bg-rose-600 hover:text-white border-rose-200'
+                                  }`}
+                                >
+                                  {u.status === 'Suspended' ? 'ปลดระงับ' : 'ระงับการใช้งาน'}
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
