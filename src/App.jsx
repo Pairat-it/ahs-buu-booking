@@ -94,6 +94,49 @@ const isBookingPast = (b) => {
   if (b.date === todayStr && bStartHour <= currentHour) return true;
   return false;
 };
+
+// ==========================================
+// 📍 1. วางฟังก์ชัน getBookingSortValue ไว้ตรงนี้ (เหนือ export default function App)
+// ==========================================
+const getBookingSortValue = (booking) => {
+  const d = String(booking.date || "").trim();
+  const t = String(booking.startTime || "00:00").trim();
+  const timeMatch = t.match(/(\d{1,2}):(\d{2})/);
+  const hh = timeMatch ? String(timeMatch[1]).padStart(2, "0") : "00";
+  const mm = timeMatch ? timeMatch[2] : "00";
+
+  if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(d)) {
+    const [y, m, day] = d.split("-");
+    return new Date(`${y}-${m.padStart(2, "0")}-${day.padStart(2, "0")}T${hh}:${mm}:00+07:00`).getTime();
+  }
+  if (/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(d)) {
+    let [day, m, y] = d.split("/");
+    let yearNum = parseInt(y, 10);
+    if (yearNum > 2400) yearNum -= 543;
+    return new Date(`${yearNum}-${m.padStart(2, "0")}-${day.padStart(2, "0")}T${hh}:${mm}:00+07:00`).getTime();
+  }
+
+  const thaiMonths = {
+    "มกราคม": "01", "ม.ค.": "01", "กุมภาพันธ์": "02", "ก.พ.": "02",
+    "มีนาคม": "03", "มี.ค.": "03", "เมษายน": "04", "เม.ย.": "04",
+    "พฤษภาคม": "05", "พ.ค.": "05", "มิถุนายน": "06", "มิ.ย.": "06",
+    "กรกฎาคม": "07", "ก.ค.": "07", "สิงหาคม": "08", "ส.ค.": "08",
+    "กันยายน": "09", "ก.ย.": "09", "ตุลาคม": "10", "ต.ค.": "10",
+    "พฤศจิกายน": "11", "พ.ย.": "11", "ธันวาคม": "12", "ธ.ค.": "12"
+  };
+  const parts = d.split(/\s+/);
+  if (parts.length === 3 && thaiMonths[parts[1]]) {
+    const day = parts[0].padStart(2, "0");
+    const m = thaiMonths[parts[1]];
+    let y = parseInt(parts[2], 10);
+    if (y > 2400) y -= 543;
+    return new Date(`${y}-${m}-${day}T${hh}:${mm}:00+07:00`).getTime();
+  }
+
+  const fallback = new Date(`${d} ${hh}:${mm}`).getTime();
+  return isNaN(fallback) ? 0 : fallback;
+};
+
 export default function App() {
   const [currentUser, setCurrentUser] = useState(null);
   const [usersList, setUsersList] = useState([]);
@@ -1125,19 +1168,21 @@ const handleSaveAdjustCredit = async (e) => {
                   {filteredCalendarBookings.length === 0 ? (
                     <div className="col-span-full py-12 text-center text-slate-400 text-xs">ไม่มีคิวการจองในขณะนี้</div>
                   ) : (
-                    filteredCalendarBookings.map((b) => (
-                      <div key={b.id} className="p-4 rounded-2xl bg-slate-50 border space-y-2">
-                        <div className="flex justify-between items-center"><span className="text-[11px] font-bold px-2 py-0.5 rounded bg-amber-400 text-slate-950">{formatThaiDate(b.date)}</span><span className="text-xs font-bold text-indigo-900">{b.startTime} - {b.endTime} น.</span></div>
-                        <h4 className="text-xs font-bold text-slate-900 line-clamp-1">{b.equipmentName}</h4>
-                        <div className="text-[11px] text-slate-500 pt-2 border-t flex justify-between"><span>ผู้จอง: <strong>{b.userName}</strong></span><span>{b.id}</span></div>
-                      </div>
-                    ))
+                    [...filteredCalendarBookings]
+                      .sort((a, b) => getBookingSortValue(a) - getBookingSortValue(b))
+                      .map((b) => (
+                        <div key={b.id} className="p-4 rounded-2xl bg-slate-50 border space-y-2">
+                          <div className="flex justify-between items-center"><span className="text-[11px] font-bold px-2 py-0.5 rounded bg-amber-400 text-slate-950">{formatThaiDate(b.date)}</span><span className="text-xs font-bold text-indigo-900">{b.startTime} - {b.endTime} น.</span></div>
+                          <h4 className="text-xs font-bold text-slate-900 line-clamp-1">{b.equipmentName}</h4>
+                          <div className="text-[11px] text-slate-500 pt-2 border-t flex justify-between"><span>ผู้จอง: <strong>{b.userName}</strong></span><span>{b.id}</span></div>
+                        </div>
+                      ))
                   )}
                 </div>
               </div>
             )}
 
-           {/* TAB 4: HISTORY & REFUNDS */}
+            {/* TAB 4: HISTORY & REFUNDS */}
             {activeTab === 'history' && (
               <div className="bg-white p-6 rounded-3xl shadow-sm border space-y-4">
                 <h2 className="text-lg font-bold text-slate-900">ประวัติการจองและการคืนเครดิต ({currentUser.displayName})</h2>
@@ -1145,33 +1190,35 @@ const handleSaveAdjustCredit = async (e) => {
                   {bookings.filter(b => b.userId === currentUser.uid).length === 0 ? (
                     <p className="text-xs text-slate-400 py-8 text-center">ยังไม่มีประวัติการจอง</p>
                   ) : (
-                    bookings.filter(b => b.userId === currentUser.uid).map((b) => (
-                      <div key={b.id} className="p-4 rounded-2xl bg-slate-50 border flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
-                        <div>
-                          <span className="text-[11px] font-mono text-indigo-900 font-bold">{b.id} • {formatThaiDate(b.date)} ({b.startTime} - {b.endTime} น.)</span>
-                          <h4 className="text-sm font-bold text-slate-900">{b.equipmentName}</h4>
-                          <p className="text-xs text-slate-500">{b.purpose}</p>
-                        </div>
-                        <div className="flex items-center gap-3">
-                          <span className="font-bold text-sm text-slate-900">{formatCurrency(b.totalCost)}</span>
-                          
-                          {/* 📍 ปรับแก้ไขจุดนี้: เพิ่มการเช็ก isBookingPast(b) */}
-                          {b.status === 'Upcoming' ? (
-                            isBookingPast(b) ? (
-                              <span className="text-[10px] font-bold text-slate-400 bg-slate-100 px-2.5 py-1 rounded-lg">
-                                พ้นกำหนดการยกเลิก
-                              </span>
+                    bookings
+                      .filter(b => b.userId === currentUser.uid)
+                      .sort((a, b) => getBookingSortValue(a) - getBookingSortValue(b))
+                      .map((b) => (
+                        <div key={b.id} className="p-4 rounded-2xl bg-slate-50 border flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
+                          <div>
+                            <span className="text-[11px] font-mono text-indigo-900 font-bold">{b.id} • {formatThaiDate(b.date)} ({b.startTime} - {b.endTime} น.)</span>
+                            <h4 className="text-sm font-bold text-slate-900">{b.equipmentName}</h4>
+                            <p className="text-xs text-slate-500">{b.purpose}</p>
+                          </div>
+                          <div className="flex items-center gap-3">
+                            <span className="font-bold text-sm text-slate-900">{formatCurrency(b.totalCost)}</span>
+                            
+                            {b.status === 'Upcoming' ? (
+                              isBookingPast(b) ? (
+                                <span className="text-[10px] font-bold text-slate-400 bg-slate-100 px-2.5 py-1 rounded-lg">
+                                  พ้นกำหนดการยกเลิก
+                                </span>
+                              ) : (
+                                <button onClick={() => handleCancelBooking(b.id)} className="px-3 py-1.5 bg-rose-50 text-rose-600 hover:bg-rose-600 hover:text-white rounded-xl text-xs font-bold border border-rose-200">
+                                  ยกเลิก & คืนเครดิต
+                                </button>
+                              )
                             ) : (
-                              <button onClick={() => handleCancelBooking(b.id)} className="px-3 py-1.5 bg-rose-50 text-rose-600 hover:bg-rose-600 hover:text-white rounded-xl text-xs font-bold border border-rose-200">
-                                ยกเลิก & คืนเครดิต
-                              </button>
-                            )
-                          ) : (
-                            <span className="text-xs text-slate-400 italic">ยกเลิกแล้ว</span>
-                          )}
+                              <span className="text-xs text-slate-400 italic">ยกเลิกแล้ว</span>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    ))
+                      ))
                   )}
                 </div>
               </div>
